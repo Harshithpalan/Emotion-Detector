@@ -1,0 +1,878 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>EMOTE — Real-time Emotion Detector</title>
+<script defer src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=IBM+Plex+Mono:wght@300;400;500;700&display=swap');
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:       #080810;
+  --panel:    #0e0e1a;
+  --border:   #1e1e32;
+  --border2:  #2e2e50;
+  --text:     #e8e8f8;
+  --muted:    #4a4a70;
+  --dim:      #2a2a45;
+
+  /* emotion palette */
+  --happy:    #f7c948;
+  --sad:      #4a9eff;
+  --angry:    #ff4a4a;
+  --fearful:  #c84aff;
+  --disgusted:#4aff9e;
+  --surprised:#ff8c4a;
+  --neutral:  #8888aa;
+
+  --active:   var(--happy); /* changes dynamically */
+}
+
+html, body { height: 100%; overflow: hidden; }
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'IBM Plex Mono', monospace;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100vh;
+}
+
+/* ── HEADER ─────────────────────────────────────────────────── */
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2rem;
+  height: 54px;
+  border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 10;
+}
+
+.logo {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 2rem;
+  letter-spacing: 0.15em;
+  line-height: 1;
+  color: var(--text);
+}
+.logo span { color: var(--active); transition: color 0.6s; }
+
+.header-meta {
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+  font-size: 0.58rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.live-dot {
+  display: flex; align-items: center; gap: 6px;
+}
+.live-dot .dot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--muted);
+  transition: background 0.3s;
+}
+.live-dot.on .dot {
+  background: #4aff9e;
+  box-shadow: 0 0 8px #4aff9e;
+  animation: pulse-dot 1.4s ease-in-out infinite;
+}
+.live-dot.on { color: #4aff9e; }
+
+@keyframes pulse-dot {
+  0%,100% { opacity: 1; } 50% { opacity: 0.4; }
+}
+
+/* ── MAIN GRID ──────────────────────────────────────────────── */
+.app {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  overflow: hidden;
+}
+
+/* ── LEFT — CAMERA ──────────────────────────────────────────── */
+.cam-section {
+  display: flex;
+  flex-direction: column;
+  padding: 1.5rem;
+  gap: 1rem;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.viewport {
+  position: relative;
+  flex: 1;
+  background: #000;
+  border: 1px solid var(--border2);
+  border-radius: 4px;
+  overflow: hidden;
+  min-height: 0;
+}
+
+video { display: none; }
+
+canvas#overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%; height: 100%;
+}
+
+canvas#feed {
+  width: 100%; height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* Animated border glow */
+.viewport::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: 4px;
+  background: linear-gradient(90deg, var(--active), transparent, var(--active));
+  background-size: 200% 100%;
+  opacity: 0;
+  transition: opacity 0.5s;
+  animation: border-sweep 3s linear infinite;
+  z-index: 0;
+  pointer-events: none;
+}
+.viewport.detected::before { opacity: 0.6; }
+
+@keyframes border-sweep {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Corner brackets */
+.bracket {
+  position: absolute;
+  width: 20px; height: 20px;
+  z-index: 5;
+  pointer-events: none;
+  transition: border-color 0.4s;
+}
+.bracket.tl { top: 10px; left: 10px; border-top: 2px solid var(--active); border-left: 2px solid var(--active); }
+.bracket.tr { top: 10px; right: 10px; border-top: 2px solid var(--active); border-right: 2px solid var(--active); }
+.bracket.bl { bottom: 10px; left: 10px; border-bottom: 2px solid var(--active); border-left: 2px solid var(--active); }
+.bracket.br { bottom: 10px; right: 10px; border-bottom: 2px solid var(--active); border-right: 2px solid var(--active); }
+
+/* Scan line animation */
+.scanline {
+  position: absolute;
+  left: 0; right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent, var(--active), transparent);
+  opacity: 0.25;
+  z-index: 4;
+  animation: scan 4s linear infinite;
+  pointer-events: none;
+}
+@keyframes scan {
+  0%   { top: 0%; }
+  100% { top: 100%; }
+}
+
+/* HUD labels */
+.hud-label {
+  position: absolute;
+  font-size: 0.55rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(232,232,248,0.35);
+  pointer-events: none;
+  z-index: 5;
+}
+.hud-label.top-left  { top: 14px; left: 36px; }
+.hud-label.top-right { top: 14px; right: 36px; }
+.hud-label.bot-left  { bottom: 14px; left: 36px; }
+
+/* Big dominant emotion display */
+.dominant-display {
+  text-align: center;
+}
+
+.dominant-emotion {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: clamp(1.8rem, 4vw, 3rem);
+  letter-spacing: 0.2em;
+  color: var(--active);
+  transition: color 0.4s, text-shadow 0.4s;
+  text-shadow: 0 0 40px var(--active);
+  line-height: 1;
+}
+
+.dominant-sub {
+  font-size: 0.58rem;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
+/* Loading overlay */
+#loading-overlay {
+  position: absolute;
+  inset: 0;
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.2rem;
+  z-index: 20;
+  transition: opacity 0.6s;
+}
+#loading-overlay.gone { opacity: 0; pointer-events: none; }
+
+.load-label {
+  font-size: 0.65rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.load-bar {
+  width: 200px; height: 1px;
+  background: var(--dim);
+  position: relative;
+  overflow: hidden;
+}
+.load-fill {
+  position: absolute;
+  top: 0; left: 0; height: 100%;
+  background: #4aff9e;
+  animation: loadbar 2.5s ease forwards;
+}
+@keyframes loadbar { to { width: 100%; } }
+.load-logo {
+  font-family: 'Bebas Neue', sans-serif;
+  font-size: 3.5rem;
+  letter-spacing: 0.2em;
+  color: var(--border2);
+}
+
+/* ── RIGHT — PANEL ──────────────────────────────────────────── */
+.panel {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.panel::-webkit-scrollbar { width: 4px; }
+.panel::-webkit-scrollbar-track { background: transparent; }
+.panel::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+.panel-section {
+  padding: 1.25rem 1.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.panel-title {
+  font-size: 0.55rem;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 1rem;
+}
+
+/* ── EMOTION BARS ───────────────────────────────────────────── */
+.emotion-list { display: flex; flex-direction: column; gap: 10px; }
+
+.emotion-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.emotion-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.emotion-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.65rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text);
+}
+
+.emotion-icon { font-size: 1rem; line-height: 1; }
+
+.emotion-pct {
+  font-size: 0.62rem;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  font-weight: 500;
+  min-width: 40px;
+  text-align: right;
+  transition: color 0.3s;
+}
+
+.bar-track {
+  height: 3px;
+  background: var(--dim);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.bar-fill {
+  height: 100%;
+  border-radius: 2px;
+  width: 0%;
+  transition: width 0.25s ease, background 0.4s;
+}
+
+/* dominant emotion gets brighter text */
+.emotion-row.dominant .emotion-name { color: var(--active); }
+.emotion-row.dominant .emotion-pct  { color: var(--active); }
+
+/* ── TIMELINE / HISTORY ─────────────────────────────────────── */
+.history-track {
+  display: flex;
+  gap: 3px;
+  align-items: flex-end;
+  height: 48px;
+  overflow: hidden;
+}
+
+.history-bar {
+  flex: 1;
+  border-radius: 2px 2px 0 0;
+  min-width: 4px;
+  max-width: 12px;
+  transition: height 0.2s, background 0.3s;
+  opacity: 0.8;
+}
+
+/* ── FACE STATS ─────────────────────────────────────────────── */
+.stats-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.stat-card {
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 10px 12px;
+}
+
+.stat-label {
+  font-size: 0.52rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.stat-value {
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
+  transition: color 0.3s;
+}
+
+/* ── EMOJI REACTION BURST ───────────────────────────────────── */
+.emoji-burst {
+  position: absolute;
+  font-size: 2rem;
+  pointer-events: none;
+  z-index: 30;
+  animation: burst 1.2s ease forwards;
+  top: 50%; left: 50%;
+}
+@keyframes burst {
+  0%   { transform: translate(-50%,-50%) scale(0.5); opacity: 1; }
+  60%  { transform: translate(-50%,-120%) scale(1.4); opacity: 1; }
+  100% { transform: translate(-50%,-180%) scale(1); opacity: 0; }
+}
+
+/* ── FPS COUNTER ─────────────────────────────────────────────── */
+#fps-counter {
+  font-size: 0.52rem;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+}
+
+/* ── NO FACE MSG ─────────────────────────────────────────────── */
+.no-face-msg {
+  position: absolute;
+  bottom: 36px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 0.58rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: rgba(8,8,16,0.7);
+  padding: 6px 14px;
+  border-radius: 2px;
+  white-space: nowrap;
+  z-index: 5;
+  opacity: 0;
+  transition: opacity 0.5s;
+}
+.no-face-msg.show { opacity: 1; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">EM<span id="logo-accent">OTE</span></div>
+  <div class="header-meta">
+    <span id="fps-counter">-- FPS</span>
+    <div class="live-dot" id="live-dot">
+      <div class="dot"></div>
+      <span id="live-text">Initializing</span>
+    </div>
+  </div>
+</header>
+
+<div class="app">
+
+  <!-- LEFT: Camera -->
+  <div class="cam-section">
+    <div class="viewport" id="viewport">
+      <video id="video" autoplay muted playsinline></video>
+      <canvas id="feed"></canvas>
+      <canvas id="overlay"></canvas>
+
+      <div class="bracket tl"></div>
+      <div class="bracket tr"></div>
+      <div class="bracket bl"></div>
+      <div class="bracket br"></div>
+      <div class="scanline"></div>
+
+      <div class="hud-label top-left">EMOTE · v1.0</div>
+      <div class="hud-label top-right" id="hud-faces">FACES: 0</div>
+      <div class="hud-label bot-left" id="hud-time">--:--:--</div>
+
+      <div class="no-face-msg" id="no-face-msg">No face detected — move into frame</div>
+
+      <div id="loading-overlay">
+        <div class="load-logo">EMOTE</div>
+        <div class="load-label" id="load-msg">Loading AI models…</div>
+        <div class="load-bar"><div class="load-fill"></div></div>
+      </div>
+    </div>
+
+    <div class="dominant-display">
+      <div class="dominant-emotion" id="dominant-emotion">– – –</div>
+      <div class="dominant-sub">Dominant Emotion Detected</div>
+    </div>
+  </div>
+
+  <!-- RIGHT: Panel -->
+  <div class="panel">
+
+    <!-- Emotion bars -->
+    <div class="panel-section">
+      <div class="panel-title">Emotion Scores</div>
+      <div class="emotion-list" id="emotion-list">
+        <!-- injected by JS -->
+      </div>
+    </div>
+
+    <!-- History -->
+    <div class="panel-section">
+      <div class="panel-title">Emotion History (last 60s)</div>
+      <div class="history-track" id="history-track">
+        <!-- bars injected by JS -->
+      </div>
+    </div>
+
+    <!-- Face stats -->
+    <div class="panel-section">
+      <div class="panel-title">Face Analysis</div>
+      <div class="stats-grid">
+        <div class="stat-card">
+          <div class="stat-label">Faces</div>
+          <div class="stat-value" id="stat-faces">–</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Confidence</div>
+          <div class="stat-value" id="stat-conf">–</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Age Est.</div>
+          <div class="stat-value" id="stat-age">–</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Gender</div>
+          <div class="stat-value" id="stat-gender">–</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Avg Happy</div>
+          <div class="stat-value" id="stat-avg-happy">–</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Frames</div>
+          <div class="stat-value" id="stat-frames">0</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Session log -->
+    <div class="panel-section" style="flex:1">
+      <div class="panel-title">Session Log</div>
+      <div id="session-log" style="display:flex;flex-direction:column;gap:5px;max-height:160px;overflow-y:auto;">
+        <div style="font-size:0.58rem;color:var(--muted);letter-spacing:0.06em">No events yet…</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ── Constants ─────────────────────────────────────────────────────────────────
+const MODEL_URL = 'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@master/weights';
+
+const EMOTIONS = [
+  { key: 'happy',     label: 'Happy',     icon: '😄', color: '#f7c948' },
+  { key: 'neutral',   label: 'Neutral',   icon: '😐', color: '#8888aa' },
+  { key: 'sad',       label: 'Sad',       icon: '😢', color: '#4a9eff' },
+  { key: 'angry',     label: 'Angry',     icon: '😠', color: '#ff4a4a' },
+  { key: 'surprised', label: 'Surprised', icon: '😲', color: '#ff8c4a' },
+  { key: 'fearful',   label: 'Fearful',   icon: '😨', color: '#c84aff' },
+  { key: 'disgusted', label: 'Disgusted', icon: '🤢', color: '#4aff9e' },
+];
+
+const EMOTION_MAP = Object.fromEntries(EMOTIONS.map(e => [e.key, e]));
+
+// ── State ─────────────────────────────────────────────────────────────────────
+const state = {
+  dominant: null,
+  scores: {},
+  frameCount: 0,
+  noFaceFrames: 0,
+  happySum: 0,
+  history: [], // {dominant, color} last N ticks
+  lastBurst: null,
+  fpsFrames: 0,
+  fpsLast: performance.now(),
+  fps: 0,
+};
+
+// ── Elements ──────────────────────────────────────────────────────────────────
+const video        = document.getElementById('video');
+const feedCanvas   = document.getElementById('feed');
+const overlayCanvas= document.getElementById('overlay');
+const fCtx         = feedCanvas.getContext('2d');
+const oCtx         = overlayCanvas.getContext('2d');
+const viewport     = document.getElementById('viewport');
+const loadOverlay  = document.getElementById('loading-overlay');
+const loadMsg      = document.getElementById('load-msg');
+const liveDot      = document.getElementById('live-dot');
+const liveText     = document.getElementById('live-text');
+const domEmotion   = document.getElementById('dominant-emotion');
+const noFaceMsg    = document.getElementById('no-face-msg');
+const histTrack    = document.getElementById('history-track');
+
+// Build emotion bars
+const emotionList = document.getElementById('emotion-list');
+EMOTIONS.forEach(e => {
+  emotionList.innerHTML += `
+    <div class="emotion-row" id="row-${e.key}">
+      <div class="emotion-header">
+        <div class="emotion-name">
+          <span class="emotion-icon">${e.icon}</span>
+          ${e.label}
+        </div>
+        <div class="emotion-pct" id="pct-${e.key}">0%</div>
+      </div>
+      <div class="bar-track">
+        <div class="bar-fill" id="bar-${e.key}" style="background:${e.color}"></div>
+      </div>
+    </div>`;
+});
+
+// Build history bars
+const HIST_COUNT = 60;
+for (let i = 0; i < HIST_COUNT; i++) {
+  const b = document.createElement('div');
+  b.className = 'history-bar';
+  b.style.cssText = `background:var(--dim);height:4px;`;
+  histTrack.appendChild(b);
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+async function init() {
+  loadMsg.textContent = 'Loading face detector…';
+  await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+  loadMsg.textContent = 'Loading landmarks…';
+  await faceapi.nets.faceLandmark68TinyNet.loadFromUri(MODEL_URL);
+  loadMsg.textContent = 'Loading expression model…';
+  await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
+  loadMsg.textContent = 'Loading age & gender…';
+  await faceapi.nets.ageGenderNet.loadFromUri(MODEL_URL);
+
+  loadMsg.textContent = 'Starting camera…';
+  const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+  video.srcObject = stream;
+  await new Promise(r => video.onloadedmetadata = r);
+  video.play();
+
+  feedCanvas.width  = overlayCanvas.width  = video.videoWidth;
+  feedCanvas.height = overlayCanvas.height = video.videoHeight;
+
+  loadOverlay.classList.add('gone');
+  liveDot.classList.add('on');
+  liveText.textContent = 'Live';
+
+  loop();
+  setInterval(tickHistory, 1000);
+  setInterval(updateHudTime, 1000);
+}
+
+// ── Main detection loop ───────────────────────────────────────────────────────
+let frameSkip = 0;
+async function loop() {
+  requestAnimationFrame(loop);
+
+  // FPS
+  state.fpsFrames++;
+  const now = performance.now();
+  if (now - state.fpsLast >= 1000) {
+    state.fps = state.fpsFrames;
+    state.fpsFrames = 0;
+    state.fpsLast = now;
+    document.getElementById('fps-counter').textContent = `${state.fps} FPS`;
+  }
+
+  if (video.readyState < 2) return;
+
+  // Draw mirrored feed
+  fCtx.save();
+  fCtx.translate(feedCanvas.width, 0);
+  fCtx.scale(-1, 1);
+  fCtx.drawImage(video, 0, 0, feedCanvas.width, feedCanvas.height);
+  fCtx.restore();
+
+  // Run detection every 3 frames
+  frameSkip++;
+  if (frameSkip % 3 !== 0) return;
+  state.frameCount++;
+  document.getElementById('stat-frames').textContent = state.frameCount;
+
+  const detections = await faceapi
+    .detectAllFaces(video, new faceapi.TinyFaceDetectorOptions({ scoreThreshold: 0.4 }))
+    .withFaceLandmarks(true)
+    .withFaceExpressions()
+    .withAgeAndGender();
+
+  oCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+
+  const W = overlayCanvas.width;
+
+  if (!detections || detections.length === 0) {
+    state.noFaceFrames++;
+    if (state.noFaceFrames > 5) {
+      noFaceMsg.classList.add('show');
+      viewport.classList.remove('detected');
+      document.getElementById('hud-faces').textContent = 'FACES: 0';
+      resetUI();
+    }
+    return;
+  }
+
+  state.noFaceFrames = 0;
+  noFaceMsg.classList.remove('show');
+  viewport.classList.add('detected');
+  document.getElementById('hud-faces').textContent = `FACES: ${detections.length}`;
+  document.getElementById('stat-faces').textContent = detections.length;
+
+  // Use first face for primary emotion display
+  const d = detections[0];
+  const box = d.detection.box;
+  const exprs = d.expressions;
+  const conf = d.detection.score;
+
+  // Mirror box X
+  const mirroredX = W - box.x - box.width;
+
+  // Sort emotions
+  const sorted = Object.entries(exprs).sort((a,b) => b[1]-a[1]);
+  const [dominantKey, dominantScore] = sorted[0];
+  const dominantInfo = EMOTION_MAP[dominantKey] || { label: dominantKey, color: '#888', icon: '❓' };
+
+  // Update state
+  state.scores = exprs;
+  state.dominant = dominantKey;
+  state.happySum += exprs.happy || 0;
+
+  // Update CSS active color
+  document.documentElement.style.setProperty('--active', dominantInfo.color);
+
+  // Dominant display
+  domEmotion.textContent = `${dominantInfo.icon}  ${dominantInfo.label.toUpperCase()}`;
+  domEmotion.style.color = dominantInfo.color;
+  domEmotion.style.textShadow = `0 0 40px ${dominantInfo.color}`;
+  document.getElementById('logo-accent').style.color = dominantInfo.color;
+
+  // Brackets color
+  document.querySelectorAll('.bracket').forEach(b => {
+    b.style.borderColor = dominantInfo.color;
+  });
+
+  // Emotion bars
+  EMOTIONS.forEach(e => {
+    const val = exprs[e.key] || 0;
+    const pct = Math.round(val * 100);
+    document.getElementById(`bar-${e.key}`).style.width = `${pct}%`;
+    document.getElementById(`pct-${e.key}`).textContent = `${pct}%`;
+    const row = document.getElementById(`row-${e.key}`);
+    row.classList.toggle('dominant', e.key === dominantKey);
+  });
+
+  // Stats
+  document.getElementById('stat-conf').textContent = `${Math.round(conf * 100)}%`;
+  document.getElementById('stat-age').textContent = `~${Math.round(d.age)}yr`;
+  document.getElementById('stat-gender').textContent = `${d.gender === 'male' ? '♂' : '♀'} ${Math.round(d.genderProbability * 100)}%`;
+  document.getElementById('stat-avg-happy').textContent = `${Math.round(state.happySum / state.frameCount * 100)}%`;
+
+  // Draw face box on overlay (mirrored coords)
+  oCtx.save();
+  oCtx.strokeStyle = dominantInfo.color;
+  oCtx.lineWidth = 2;
+  oCtx.shadowColor = dominantInfo.color;
+  oCtx.shadowBlur = 12;
+
+  // Animated dashed rect
+  const dash = (Date.now() / 200) % 20;
+  oCtx.setLineDash([8, 4]);
+  oCtx.lineDashOffset = -dash;
+  oCtx.strokeRect(mirroredX, box.y, box.width, box.height);
+  oCtx.setLineDash([]);
+
+  // Label above box
+  const labelX = mirroredX;
+  const labelY = box.y - 10;
+  oCtx.font = '600 12px "IBM Plex Mono"';
+  oCtx.fillStyle = dominantInfo.color;
+  oCtx.shadowBlur = 8;
+  oCtx.fillText(`${dominantInfo.icon} ${dominantInfo.label.toUpperCase()} ${Math.round(dominantScore*100)}%`, labelX, labelY);
+
+  // Age/gender label
+  oCtx.font = '11px "IBM Plex Mono"';
+  oCtx.fillStyle = 'rgba(232,232,248,0.6)';
+  oCtx.shadowBlur = 0;
+  oCtx.fillText(`Age ~${Math.round(d.age)} · ${d.gender}`, labelX, box.y + box.height + 16);
+
+  // Landmark dots (mirrored)
+  if (d.landmarks) {
+    oCtx.fillStyle = `${dominantInfo.color}88`;
+    d.landmarks.positions.forEach(p => {
+      oCtx.beginPath();
+      oCtx.arc(W - p.x, p.y, 1.2, 0, Math.PI * 2);
+      oCtx.fill();
+    });
+  }
+
+  oCtx.restore();
+
+  // Emoji burst on emotion change
+  if (dominantKey !== state.lastBurst) {
+    state.lastBurst = dominantKey;
+    triggerBurst(dominantInfo.icon);
+    logEvent(dominantInfo);
+  }
+}
+
+// ── History ticker ────────────────────────────────────────────────────────────
+function tickHistory() {
+  if (!state.dominant) return;
+  const info = EMOTION_MAP[state.dominant];
+  if (!info) return;
+  state.history.push({ color: info.color, score: state.scores[state.dominant] || 0 });
+  if (state.history.length > HIST_COUNT) state.history.shift();
+
+  const bars = histTrack.querySelectorAll('.history-bar');
+  bars.forEach((bar, i) => {
+    const offset = HIST_COUNT - state.history.length;
+    const idx = i - offset;
+    if (idx < 0 || !state.history[idx]) {
+      bar.style.cssText = `background:var(--dim);height:4px;`;
+    } else {
+      const h = state.history[idx];
+      bar.style.cssText = `background:${h.color};height:${Math.max(4, h.score*48)}px;opacity:0.7;`;
+    }
+  });
+}
+
+// ── Emoji burst ───────────────────────────────────────────────────────────────
+function triggerBurst(emoji) {
+  const el = document.createElement('div');
+  el.className = 'emoji-burst';
+  el.textContent = emoji;
+  viewport.appendChild(el);
+  setTimeout(() => el.remove(), 1300);
+}
+
+// ── Session log ───────────────────────────────────────────────────────────────
+let logCount = 0;
+function logEvent(info) {
+  logCount++;
+  const log = document.getElementById('session-log');
+  if (logCount === 1) log.innerHTML = '';
+  const time = new Date().toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const entry = document.createElement('div');
+  entry.style.cssText = `font-size:0.58rem;letter-spacing:0.06em;display:flex;justify-content:space-between;align-items:center;`;
+  entry.innerHTML = `
+    <span style="color:var(--muted)">${time}</span>
+    <span style="color:${info.color}">${info.icon} ${info.label}</span>`;
+  log.prepend(entry);
+  if (log.children.length > 30) log.lastChild.remove();
+}
+
+// ── HUD clock ────────────────────────────────────────────────────────────────
+function updateHudTime() {
+  document.getElementById('hud-time').textContent =
+    new Date().toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
+}
+
+// ── Reset UI on no face ───────────────────────────────────────────────────────
+function resetUI() {
+  domEmotion.textContent = '– – –';
+  domEmotion.style.color = 'var(--muted)';
+  domEmotion.style.textShadow = 'none';
+  EMOTIONS.forEach(e => {
+    document.getElementById(`bar-${e.key}`).style.width = '0%';
+    document.getElementById(`pct-${e.key}`).textContent = '0%';
+    document.getElementById(`row-${e.key}`).classList.remove('dominant');
+  });
+}
+
+// ── Boot ──────────────────────────────────────────────────────────────────────
+window.addEventListener('load', async () => {
+  try {
+    updateHudTime();
+    await init();
+  } catch (err) {
+    loadOverlay.innerHTML = `
+      <div style="font-family:'IBM Plex Mono',monospace;text-align:center;padding:2rem">
+        <div style="font-family:'Bebas Neue',sans-serif;font-size:2rem;color:#ff4a4a;letter-spacing:0.2em">ERROR</div>
+        <div style="font-size:0.65rem;color:#ff4a4a;margin-top:0.5rem;letter-spacing:0.08em">${err.message}</div>
+        <div style="font-size:0.58rem;color:var(--muted);margin-top:0.75rem;letter-spacing:0.08em">Allow camera access and reload</div>
+      </div>`;
+  }
+});
+</script>
+</body>
+</html>
